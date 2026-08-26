@@ -1,0 +1,276 @@
+import pytest
+
+from price_action.chart_patterns.pennant import (
+    PennantDetector,
+    detect_pennant,
+)
+
+
+def bullish_pennant_candles():
+    return [
+        # Strong bullish pole: indexes 0-5
+        {"open": 100.0, "high": 102.0, "low": 99.0, "close": 102.0},
+        {"open": 102.0, "high": 105.0, "low": 101.0, "close": 105.0},
+        {"open": 105.0, "high": 108.0, "low": 104.0, "close": 108.0},
+        {"open": 108.0, "high": 110.0, "low": 107.0, "close": 109.0},
+        {"open": 109.0, "high": 112.0, "low": 108.0, "close": 111.0},
+        {"open": 111.0, "high": 113.0, "low": 109.0, "close": 112.0},
+
+        # Bullish pennant: indexes 6-14
+        {"open": 112.0, "high": 115.0, "low": 108.0, "close": 112.0},
+        {"open": 112.0, "high": 113.0, "low": 109.0, "close": 111.0},
+        {"open": 111.0, "high": 114.0, "low": 110.0, "close": 113.0},
+        {"open": 113.0, "high": 114.0, "low": 109.5, "close": 111.0},
+        {"open": 111.0, "high": 113.0, "low": 111.0, "close": 112.0},
+        {"open": 112.0, "high": 112.5, "low": 110.5, "close": 111.0},
+        {"open": 111.0, "high": 113.0, "low": 110.8, "close": 111.5},
+        {"open": 111.5, "high": 111.5, "low": 110.8, "close": 111.2},
+        {"open": 111.2, "high": 111.8, "low": 111.0, "close": 111.3},
+
+        # Bullish breakout: index 15
+        {"open": 111.3, "high": 118.0, "low": 111.0, "close": 116.0},
+    ]
+
+
+def bearish_pennant_candles():
+    return [
+        # Strong bearish pole: indexes 0-5
+        {"open": 200.0, "high": 202.0, "low": 198.0, "close": 198.0},
+        {"open": 198.0, "high": 199.0, "low": 194.0, "close": 195.0},
+        {"open": 195.0, "high": 196.0, "low": 190.0, "close": 191.0},
+        {"open": 191.0, "high": 192.0, "low": 187.0, "close": 188.0},
+        {"open": 188.0, "high": 189.0, "low": 183.0, "close": 184.0},
+        {"open": 184.0, "high": 186.0, "low": 179.0, "close": 180.0},
+
+        # Bearish pennant: indexes 6-14
+        {"open": 180.0, "high": 185.0, "low": 175.0, "close": 180.0},
+        {"open": 180.0, "high": 183.0, "low": 177.0, "close": 181.0},
+        {"open": 181.0, "high": 184.5, "low": 176.0, "close": 182.0},
+        {"open": 182.0, "high": 184.0, "low": 175.5, "close": 181.0},
+        {"open": 181.0, "high": 185.1, "low": 177.0, "close": 182.0},
+        {"open": 182.0, "high": 184.5, "low": 176.9, "close": 181.5},
+        {"open": 181.5, "high": 185.7, "low": 178.0, "close": 182.5},
+        {"open": 182.5, "high": 185.2, "low": 177.0, "close": 182.0},
+        {"open": 182.0, "high": 185.8, "low": 179.0, "close": 182.5},
+
+        # Bearish breakout: index 15
+        {"open": 182.5, "high": 183.0, "low": 169.0, "close": 170.0},
+    ]
+
+
+# =========================================================
+# Bullish
+# =========================================================
+
+
+def test_bullish_pennant():
+    candles = bullish_pennant_candles()
+
+    result = PennantDetector().detect(candles)
+
+    assert result["detected"] is True
+    assert result["pattern"] == "Bullish Pennant"
+    assert result["direction"] == "BULLISH"
+    assert result["strength"] > 0
+    assert result["details"]
+
+    assert result["details"]["pole_direction"] == "BULLISH"
+    assert result["details"]["confirmed"] is True
+    assert result["details"]["breakout"]["direction"] == "BULLISH"
+
+
+def test_bullish_pennant_is_confirmed():
+    candles = bullish_pennant_candles()
+
+    detector = PennantDetector(
+        confirmation_required=True,
+    )
+
+    result = detector.detect(candles)
+
+    assert result["detected"] is True
+    assert result["pattern"] == "Bullish Pennant"
+    assert result["direction"] == "BULLISH"
+    assert result["details"]["confirmed"] is True
+
+
+def test_bullish_pennant_without_confirmation():
+    candles = bullish_pennant_candles()
+
+    # Replace breakout candle with a non-breakout candle.
+    candles[-1] = {
+        "open": 109.0,
+        "high": 110.0,
+        "low": 108.0,
+        "close": 109.0,
+    }
+
+    detector = PennantDetector(
+        confirmation_required=True,
+    )
+
+    result = detector.detect(candles)
+
+    assert result["detected"] is False
+    assert result["pattern"] == "Bullish Pennant"
+    assert result["direction"] == "BULLISH"
+    assert result["strength"] == 0.0
+    assert result["details"]["confirmed"] is False
+    assert result["details"]["breakout"] is None
+
+
+# =========================================================
+# Bearish
+# =========================================================
+
+
+def test_bearish_pennant():
+    candles = bearish_pennant_candles()
+
+    result = PennantDetector().detect(candles)
+
+    assert result["detected"] is True
+    assert result["pattern"] == "Bearish Pennant"
+    assert result["direction"] == "BEARISH"
+    assert result["strength"] > 0
+    assert result["details"]
+
+    assert result["details"]["pole_direction"] == "BEARISH"
+    assert result["details"]["confirmed"] is True
+    assert result["details"]["breakout"]["direction"] == "BEARISH"
+
+
+def test_bearish_pennant_is_confirmed():
+    candles = bearish_pennant_candles()
+
+    detector = PennantDetector(
+        confirmation_required=True,
+    )
+
+    result = detector.detect(candles)
+
+    assert result["detected"] is True
+    assert result["pattern"] == "Bearish Pennant"
+    assert result["direction"] == "BEARISH"
+    assert result["details"]["confirmed"] is True
+
+
+def test_bearish_pennant_without_confirmation():
+    candles = bearish_pennant_candles()
+
+    candles[-1] = {
+        "open": 179.0,
+        "high": 181.0,
+        "low": 178.0,
+        "close": 180.0,
+    }
+
+    detector = PennantDetector(
+        confirmation_required=True,
+    )
+
+    result = detector.detect(candles)
+
+    assert result["detected"] is False
+    assert result["pattern"] == "Bearish Pennant"
+    assert result["direction"] == "BEARISH"
+    assert result["strength"] == 0.0
+    assert result["details"]["confirmed"] is False
+    assert result["details"]["breakout"] is None
+
+
+# =========================================================
+# Validation
+# =========================================================
+
+
+def test_not_enough_candles():
+    candles = bullish_pennant_candles()[:11]
+
+    result = PennantDetector().detect(candles)
+
+    assert result["detected"] is False
+    assert result["pattern"] == "Pennant"
+    assert result["direction"] == "NEUTRAL"
+    assert result["strength"] == 0.0
+    assert result["details"] == {}
+    assert result["reason"] == (
+        "At least 12 valid candles are required."
+    )
+
+
+def test_empty_candle_input():
+    result = PennantDetector().detect([])
+
+    assert result["detected"] is False
+    assert result["pattern"] == "Pennant"
+    assert result["direction"] == "NEUTRAL"
+    assert result["strength"] == 0.0
+    assert result["details"] == {}
+
+
+def test_invalid_candle():
+    candles = bullish_pennant_candles()
+
+    candles[5] = {
+        "open": 109.0,
+        "high": 100.0,
+        "low": 105.0,
+        "close": 111.0,
+    }
+
+    result = PennantDetector().detect(candles)
+
+    assert result["detected"] is False
+    assert result["pattern"] == "Pennant"
+    assert result["direction"] == "NEUTRAL"
+    assert result["strength"] == 0.0
+    assert result["details"] == {}
+    assert result["reason"] == (
+        "Invalid OHLC candle detected."
+    )
+
+
+def test_no_valid_pennant_structure():
+    candles = bullish_pennant_candles()
+
+    # Destroy the second swing-high / swing-low geometry.
+    candles[7] = {
+        "open": 109.0,
+        "high": 115.0,
+        "low": 90.0,
+        "close": 100.0,
+    }
+
+    result = PennantDetector().detect(candles)
+
+    assert result["detected"] is False
+    assert result["pattern"] == "Pennant"
+    assert result["direction"] == "NEUTRAL"
+    assert result["strength"] == 0.0
+    assert result["details"] == {}
+
+
+# =========================================================
+# Convenience functions
+# =========================================================
+
+
+def test_convenience_function_bullish():
+    candles = bullish_pennant_candles()
+
+    result = detect_pennant(candles)
+
+    assert result["detected"] is True
+    assert result["pattern"] == "Bullish Pennant"
+    assert result["direction"] == "BULLISH"
+
+
+def test_convenience_function_bearish():
+    candles = bearish_pennant_candles()
+
+    result = detect_pennant(candles)
+
+    assert result["detected"] is True
+    assert result["pattern"] == "Bearish Pennant"
+    assert result["direction"] == "BEARISH"
