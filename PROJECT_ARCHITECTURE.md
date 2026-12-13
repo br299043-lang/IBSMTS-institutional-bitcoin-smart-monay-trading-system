@@ -608,6 +608,7 @@ Phir Coding
 
 Kabhi bhi coding architecture se pehle nahi hogi.
 
+code logicali hona chaye
 Rule 2
 
 Har module independent hona chahiye.
