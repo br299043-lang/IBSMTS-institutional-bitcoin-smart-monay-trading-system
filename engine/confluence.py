@@ -933,19 +933,19 @@ class ConfluenceEngine:
                 "Bullish",
                 "Bearish",
             ],
-             default="Neutral",
-            )
+            default="Neutral",
+        )
+        return pd.Series(bias_values, index=bullish_score.index, dtype="string", name="market_bias")
 
-        # -------------------------------------------------
-        # CRITICAL FIX:
-        # np.select() -> ndarray
-        # ndarray -> pandas Series
-        #
-        # Keeping the original index prevents alignment
-        # problems in the downstream Confluence Engine.
-        # -------------------------------------------------
+    def _calculate_signal_strength(self, score: pd.Series) -> pd.Series:
+        """Map normalized confluence scores into readable strength labels."""
+        values = np.select(
+            [score >= self.config.strong_score, score >= self.config.medium_score, score >= self.config.weak_score],
+            ["Very Strong", "Strong", "Medium"],
+            default="Weak",
+        )
+        return pd.Series(values, index=score.index, dtype="string", name="signal_strength")
 
-    
     # =====================================================
     # RECENT WINDOW
     # =====================================================
