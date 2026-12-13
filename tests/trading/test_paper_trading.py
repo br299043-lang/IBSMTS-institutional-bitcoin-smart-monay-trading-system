@@ -162,6 +162,36 @@ class TestPaperTradingEngine:
         assert events[0]["exit_reason"] == "TP"
         assert events[0]["pnl"] > 0
 
+    def test_duplicate_candle_does_not_open_second_position(self, tmp_path):
+        session_path = tmp_path / "session.json"
+        engine = PaperTradingEngine(
+            initial_balance=10000.0,
+            session_file=session_path,
+            load_session=False,
+        )
+        inputs = dict(
+            signal="BUY",
+            current_price=50000.0,
+            candle_high=50100.0,
+            candle_low=49900.0,
+            stop_loss=49500.0,
+            take_profit=51000.0,
+            position_size=0.1,
+            trade_allowed=True,
+            candle_id="candle-1",
+        )
+        engine.process_candle(**inputs)
+        engine.process_candle(**inputs)
+        assert len(engine.open_positions) == 1
+
+        restored = PaperTradingEngine(
+            initial_balance=10000.0,
+            session_file=session_path,
+            load_session=True,
+        )
+        restored.process_candle(**inputs)
+        assert len(restored.open_positions) == 1
+
     def test_session_persistence(self, tmp_path):
         session_path = tmp_path / "session.json"
         engine1 = PaperTradingEngine(

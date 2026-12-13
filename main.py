@@ -15,7 +15,7 @@ from __future__ import annotations
 import argparse
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 import pandas as pd
@@ -34,6 +34,7 @@ from utils.logger import get_logger
 # --- Data Layer ---
 from data.binance_client import BinanceClient
 from data.market_data import MarketData
+from data.exchange_limits import get_futures_symbol_limits
 
 # --- SMC Layer ---
 from smc import (
@@ -168,7 +169,22 @@ def run_price_action_analysis(df: pd.DataFrame) -> dict[str, Any]:
 # STEP 3: Engine Pipeline
 # =============================================================
 
-def run_engine_pipeline(df: pd.DataFrame, account_balance: float) -> pd.DataFrame:
+def filter_closed_candles(df: pd.DataFrame, now_ms: int | None = None) -> pd.DataFrame:
+    """Return only rows whose exchange close timestamp has passed."""
+    if "close_time" not in df.columns:
+        raise ValueError("Kline data must include close_time")
+    if now_ms is None:
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    close_times = pd.to_numeric(df["close_time"], errors="coerce")
+    return df.loc[close_times.notna() & (close_times <= now_ms)].copy()
+
+
+def run_engine_pipeline(
+    df: pd.DataFrame,
+    account_balance: float,
+    current_exposure: float = 0.0,
+    exchange_limits: dict | None = None,
+) -> pd.DataFrame:
     """Run Confluence ? Signal ? Confirmation ? Risk Manager."""
     logger.info("--- Running Engine Pipeline ---")
 
@@ -179,6 +195,8 @@ def run_engine_pipeline(df: pd.DataFrame, account_balance: float) -> pd.DataFram
         account_balance=account_balance,
         risk_percent=ACCOUNT_RISK_PERCENT,
         leverage=LEVERAGE,
+        current_exposure=current_exposure,
+        exchange_limits=exchange_limits,
     ).calculate(df)
 
     buy_signals = int(df["signal"].eq("BUY").sum())
@@ -203,6 +221,9 @@ def run_paper_trading_cycle(
     last = df.iloc[-1]
     signal = str(last.get("signal", "WAIT"))
     trade_allowed = bool(last.get("trade_allowed", False))
+    if paper_engine.account.last_processed_candle_id == str(last.get("open_time", df.index[-1])):
+        logger.info("Last candle %s was already processed; skipping duplicate cycle.", paper_engine.account.last_processed_candle_id)
+        return
 
     current_price = float(last["close"])
     candle_high = float(last["high"])
@@ -228,6 +249,7 @@ def run_paper_trading_cycle(
         confluence_score=confluence_score,
         trade_allowed=trade_allowed,
         setup_type=setup_type,
+        candle_id=str(last.get("open_time", df.index[-1])),
     )
 
     print(f"\n  {'-'*55}")
@@ -255,7 +277,7 @@ def print_performance_report(paper_engine: PaperTradingEngine) -> None:
     """Print and save performance report to reports/output/."""
     trades = paper_engine.closed_trades
     if not trades:
-        print("\n  No closed trades yet — keep running to accumulate data!\n")
+        print("\n  No closed trades yet â€” keep running to accumulate data!\n")
         return
 
     reporter = PerformanceReport(
@@ -329,12 +351,18 @@ def main() -> None:
             paper_engine.reset_session()
         paper_engine.print_summary()
 
+    exchange_limits = None
+    if mode == "PAPER":
+        exchange_limits = get_futures_symbol_limits(market_data.client.client, SYMBOL) or {}
+        if not exchange_limits:
+            logger.error("Cannot retrieve Binance symbol limits; paper-trading entries are disabled.")
+
     cycle = 0
     try:
         while True:
             cycle += 1
             print(f"\n{'='*65}")
-            print(f"  CYCLE #{cycle} — {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+            print(f"  CYCLE #{cycle} â€” {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
             print(f"{'='*65}")
 
             # --- Fetch Data ---
@@ -346,7 +374,22 @@ def main() -> None:
                 time.sleep(60)
                 continue
 
-            logger.info(f"Fetched {len(df)} candles for {SYMBOL} ({TIMEFRAME})")
+            try:
+                df = filter_closed_candles(df)
+            except ValueError as error:
+                logger.error("%s; refusing to process unverified candles.", error)
+                if not args.loop:
+                    break
+                time.sleep(60)
+                continue
+            if df.empty:
+                logger.info("No closed candles available yet; skipping cycle.")
+                if not args.loop:
+                    break
+                time.sleep(60)
+                continue
+
+            logger.info(f"Fetched {len(df)} closed candles for {SYMBOL} ({TIMEFRAME})")
 
             # --- SMC Pipeline ---
             df = run_smc_analysis(df)
@@ -364,7 +407,16 @@ def main() -> None:
 
             # --- Engine Pipeline (Paper mode only) ---
             balance = paper_engine.account.balance
-            df = run_engine_pipeline(df, account_balance=balance)
+            current_exposure = sum(
+                position.entry_price * position.size
+                for position in paper_engine.open_positions
+            )
+            df = run_engine_pipeline(
+                df,
+                account_balance=balance,
+                current_exposure=current_exposure,
+                exchange_limits=exchange_limits,
+            )
 
             # --- Paper Trading ---
             run_paper_trading_cycle(df, paper_engine, pa_results)

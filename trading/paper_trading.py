@@ -119,10 +119,11 @@ class PaperAccount:
         self.open_positions: List[PaperPosition] = []
         self.closed_trades: List[Dict[str, Any]] = []
         self._trade_counter = 0
+        self.last_processed_candle_id: Optional[str] = None
 
     @property
     def equity(self) -> float:
-        """Current balance (closed PnL only — open positions not included until closed)."""
+        """Current balance (closed PnL only â€” open positions not included until closed)."""
         return round(self.balance, 2)
 
     @property
@@ -238,6 +239,7 @@ class PaperAccount:
             "balance": self.balance,
             "max_open_positions": self.max_open_positions,
             "trade_counter": self._trade_counter,
+            "last_processed_candle_id": self.last_processed_candle_id,
             "open_positions": [p.to_dict() for p in self.open_positions],
             "closed_trades": self.closed_trades,
         }
@@ -250,6 +252,7 @@ class PaperAccount:
         )
         account.balance = data["balance"]
         account._trade_counter = data.get("trade_counter", 0)
+        account.last_processed_candle_id = data.get("last_processed_candle_id")
         account.closed_trades = data.get("closed_trades", [])
         for p_data in data.get("open_positions", []):
             pos = PaperPosition(**{k: v for k, v in p_data.items()})
@@ -296,6 +299,7 @@ class PaperTradingEngine:
         confluence_score: float = 0.0,
         trade_allowed: bool = True,
         setup_type: str = "SMC",
+        candle_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Process one candle: check exits then check new entries.
 
@@ -319,6 +323,14 @@ class PaperTradingEngine:
         list of closed trade dicts (may be empty).
         """
         events: List[Dict[str, Any]] = []
+        normalized_candle_id = str(candle_id) if candle_id is not None else None
+        duplicate_candle = (
+            normalized_candle_id is not None
+            and normalized_candle_id == self.account.last_processed_candle_id
+        )
+        if duplicate_candle:
+            logger.info("Skipping already processed candle %s", normalized_candle_id)
+            return events
 
         # --- Step 1: Check all open positions for SL/TP on this candle ---
         for pos in list(self.open_positions):
@@ -330,7 +342,7 @@ class PaperTradingEngine:
                 events.append(record)
 
         # --- Step 2: Open new position if signal is valid ---
-        if signal in ("BUY", "SELL") and trade_allowed:
+        if signal in ("BUY", "SELL") and trade_allowed and position_size > 0:
             self.account.open_position(
                 symbol=symbol,
                 direction=signal,
@@ -342,6 +354,8 @@ class PaperTradingEngine:
                 setup_type=setup_type,
             )
 
+        if normalized_candle_id is not None:
+            self.account.last_processed_candle_id = normalized_candle_id
         self.save_session()
         return events
 
