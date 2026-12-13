@@ -28,6 +28,11 @@ from config import (
     LEVERAGE,
     USE_TESTNET,
     ACCOUNT_RISK_PERCENT,
+    BINANCE_API_KEY,
+    BINANCE_API_SECRET,
+    DEMO_TEST_VERIFIED,
+    DEMO_TRADING_ENABLED,
+    LIVE_TRADING_ENABLED,
 )
 from utils.logger import get_logger
 
@@ -81,6 +86,8 @@ from engine.risk_manager import RiskManager
 
 # --- Paper Trading Layer ---
 from trading.paper_trading import PaperTradingEngine
+from trading.live_futures_executor import LiveFuturesExecutor
+from trading.live_state import mark_processed, was_processed
 
 # --- Reports Layer ---
 from reports.trade_report import TradeReport
@@ -302,9 +309,9 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="IBSMTS Trading System")
     parser.add_argument(
         "--mode",
-        choices=["analysis", "paper"],
+        choices=["analysis", "paper", "demo", "live"],
         default="analysis",
-        help="Run mode: analysis (no trading) or paper (virtual trading)",
+        help="Run mode: analysis, paper (local simulation), demo (Binance testnet), or live (production)",
     )
     parser.add_argument(
         "--balance",
@@ -324,6 +331,11 @@ def parse_args() -> argparse.Namespace:
         help="Run continuously every candle close (15 min for 15m TF)",
     )
     parser.add_argument(
+        "--confirm-live",
+        action="store_true",
+        help="Required acknowledgement before production Binance orders are enabled",
+    )
+    parser.add_argument(
         "--reset",
         action="store_true",
         help="Reset paper trading session and start fresh",
@@ -336,11 +348,33 @@ def main() -> None:
     mode = args.mode.upper()
     print_banner(mode)
 
+    if mode == "DEMO":
+        if not USE_TESTNET:
+            raise SystemExit("Demo mode requires BINANCE_USE_TESTNET=true; no order sent.")
+        if not DEMO_TRADING_ENABLED:
+            raise SystemExit("Demo orders blocked: enable BINANCE_DEMO_TRADING_ENABLED=true.")
+    if mode == "LIVE":
+        if USE_TESTNET:
+            raise SystemExit("Live mode requires BINANCE_USE_TESTNET=false; no order sent.")
+        if not DEMO_TEST_VERIFIED:
+            raise SystemExit("Live mode blocked: run demo mode and set BINANCE_DEMO_VERIFIED=true after verifying it.")
+        if not LIVE_TRADING_ENABLED:
+            raise SystemExit("Live orders blocked: enable BINANCE_LIVE_TRADING_ENABLED=true.")
+        if not args.confirm_live:
+            raise SystemExit("Production orders blocked: pass --confirm-live after demo verification.")
+
     # --- Data Layer ---
     market_data = MarketData()
 
-    # --- Paper Engine (only in paper mode) ---
+    # --- Optional trading engines ---
     paper_engine: PaperTradingEngine | None = None
+    live_executor: LiveFuturesExecutor | None = None
+    if mode in {"DEMO", "LIVE"}:
+        if not BINANCE_API_KEY or not BINANCE_API_SECRET:
+            raise SystemExit("Trading blocked: configure the Binance API key and secret.")
+        live_executor = LiveFuturesExecutor(market_data.client.client, mode=mode.lower())
+        live_executor.configure(SYMBOL, LEVERAGE)
+
     if mode == "PAPER":
         paper_engine = PaperTradingEngine(
             initial_balance=args.balance,
@@ -352,9 +386,11 @@ def main() -> None:
         paper_engine.print_summary()
 
     exchange_limits = None
-    if mode == "PAPER":
+    if mode in {"PAPER", "DEMO", "LIVE"}:
         exchange_limits = get_futures_symbol_limits(market_data.client.client, SYMBOL) or {}
         if not exchange_limits:
+            if mode in {"DEMO", "LIVE"}:
+                raise SystemExit("Trading blocked: could not load Binance symbol filters and leverage brackets.")
             logger.error("Cannot retrieve Binance symbol limits; paper-trading entries are disabled.")
 
     cycle = 0
@@ -406,11 +442,27 @@ def main() -> None:
                 break
 
             # --- Engine Pipeline (Paper mode only) ---
-            balance = paper_engine.account.balance
-            current_exposure = sum(
-                position.entry_price * position.size
-                for position in paper_engine.open_positions
-            )
+            if mode == "PAPER":
+                balance = paper_engine.account.balance
+                current_exposure = sum(
+                    position.entry_price * position.size
+                    for position in paper_engine.open_positions
+                )
+            else:
+                balances = market_data.client.get_futures_balance()
+                usdt = next((item for item in (balances or []) if item.get("asset") == "USDT"), None)
+                if usdt is None:
+                    raise RuntimeError("Cannot read Binance USDⓈ-M USDT balance; live trading stopped.")
+                balance = float(usdt.get("availableBalance", usdt.get("balance", 0)))
+                positions = market_data.client.get_futures_position(SYMBOL)
+                if positions is None:
+                    raise RuntimeError("Cannot read current Binance futures positions; live trading stopped.")
+                current_exposure = sum(
+                    abs(float(item.get("positionAmt", 0))) * float(item.get("markPrice", 0))
+                    for item in positions
+                )
+                if balance <= 0:
+                    raise RuntimeError("Binance available USDT balance is zero; live trading stopped.")
             df = run_engine_pipeline(
                 df,
                 account_balance=balance,
@@ -418,9 +470,29 @@ def main() -> None:
                 exchange_limits=exchange_limits,
             )
 
-            # --- Paper Trading ---
-            run_paper_trading_cycle(df, paper_engine, pa_results)
-            paper_engine.print_summary()
+            # --- Paper or live execution ---
+            if mode == "PAPER":
+                run_paper_trading_cycle(df, paper_engine, pa_results)
+                paper_engine.print_summary()
+            elif mode in {"DEMO", "LIVE"}:
+                latest = df.iloc[-1]
+                candle_id = str(latest.get("open_time", df.index[-1]))
+                execution_mode = mode.lower()
+                if was_processed(candle_id, mode=execution_mode):
+                    logger.info("%s candle %s was already processed; skipping.", mode, candle_id)
+                else:
+                    if bool(latest.get("trade_allowed", False)) and latest.get("signal") in {"BUY", "SELL"}:
+                        live_executor.open_bracket(
+                            symbol=SYMBOL,
+                            side="BUY" if latest["signal"] == "BUY" else "SELL",
+                            quantity=float(latest["position_size"]),
+                            entry_price=float(latest["close"]),
+                            stop_loss=float(latest["stop_loss"]),
+                            take_profit=float(latest["take_profit"]),
+                        )
+                    else:
+                        logger.info("No confirmed, risk-approved %s entry on the latest closed candle.", mode)
+                    mark_processed(candle_id, mode=execution_mode)
 
             if not args.loop:
                 break

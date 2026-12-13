@@ -1,138 +1,71 @@
-"""
-=========================================================
-IBSMTS - Institutional Bitcoin Smart Money Trading System
-Professional Binance Futures Client
-Version: 1.0
-=========================================================
-"""
+"""Binance USD-M Futures client; environment is explicit and defaults to testnet."""
 
 from binance.client import Client
 from binance.exceptions import BinanceAPIException
 
-from config import (
-    BINANCE_API_KEY,
-    BINANCE_API_SECRET,
-    USE_TESTNET,
-)
-
+from config import BINANCE_API_KEY, BINANCE_API_SECRET, USE_TESTNET
 from utils.logger import get_logger
-
 
 logger = get_logger("BINANCE")
 
+TESTNET_FUTURES_URL = "https://testnet.binancefuture.com/fapi"
+PRODUCTION_FUTURES_URL = "https://fapi.binance.com/fapi"
+
 
 class BinanceClient:
-    """
-    Professional Binance Futures Client
-    """
+    """Client for market data and account calls on selected USD-M endpoint."""
 
     def __init__(self):
-        self.client = Client(
-            BINANCE_API_KEY,
-            BINANCE_API_SECRET,
-        )
-
-        if USE_TESTNET:
-            self.client.FUTURES_URL = "https://testnet.binancefuture.com/fapi"
-
-        logger.info("Binance client initialized.")
+        self.client = Client(BINANCE_API_KEY, BINANCE_API_SECRET)
+        self.client.FUTURES_URL = TESTNET_FUTURES_URL if USE_TESTNET else PRODUCTION_FUTURES_URL
+        logger.info("Binance USD-M endpoint selected: %s", "TESTNET" if USE_TESTNET else "PRODUCTION")
 
     def ping(self):
-        """
-        Check Binance connection.
-        """
         try:
             self.client.ping()
-            logger.info("Binance connection successful.")
             return True
-
-        except Exception as e:
-            logger.error(f"Connection failed: {e}")
+        except Exception as error:
+            logger.error("Connection failed: %s", error)
             return False
 
     def get_server_time(self):
-        """
-        Get Binance server time.
-        """
         try:
             return self.client.get_server_time()
-
-        except BinanceAPIException as e:
-            logger.error(e)
+        except BinanceAPIException as error:
+            logger.error("Could not get server time: %s", error)
             return None
 
     def get_symbol_price(self, symbol="BTCUSDT"):
-        """
-        Get latest symbol price.
-        """
         try:
-            ticker = self.client.get_symbol_ticker(symbol=symbol)
-            return float(ticker["price"])
-
-        except Exception as e:
-            logger.error(e)
+            return float(self.client.get_symbol_ticker(symbol=symbol)["price"])
+        except Exception as error:
+            logger.error("Could not get price for %s: %s", symbol, error)
             return None
 
     def get_futures_balance(self):
-        """
-        Get Futures account balance.
-        """
         try:
             return self.client.futures_account_balance()
-
-        except Exception as e:
-            logger.error(e)
+        except Exception as error:
+            logger.error("Could not get futures balance: %s", error)
             return None
 
-    def create_futures_order(
-        self,
-        symbol,
-        side,
-        quantity,
-        order_type="MARKET",
-        time_in_force="GTC",
-        price=None,
-        reduce_only=False,
-        close_position=False,
-        position_side="BOTH",
-    ):
-        """
-        Create a Binance Futures order.
-        """
-        try:
-            order_params = {
-                "symbol": symbol,
-                "side": side,
-                "type": order_type,
-                "quantity": quantity,
-                "reduceOnly": reduce_only,
-                "closePosition": close_position,
-                "positionSide": position_side,
-            }
-
-            if price is not None:
-                order_params["price"] = price
-                order_params["timeInForce"] = time_in_force
-
-            order = self.client.futures_create_order(**order_params)
-            logger.info(f"Futures order created: {order}")
-            return order
-
-        except BinanceAPIException as e:
-            logger.error(f"Binance API order error: {e}")
+    def get_futures_usdt_balance(self):
+        """Return total USDT wallet balance, or None if unavailable."""
+        balances = self.get_futures_balance()
+        if balances is None:
             return None
+        for item in balances:
+            if item.get("asset") == "USDT":
+                return float(item.get("balance", 0))
+        return None
 
-        except Exception as e:
-            logger.error(f"Order creation failed: {e}")
-            return None
+    def get_futures_symbol_limits(self, symbol="BTCUSDT"):
+        from data.exchange_limits import get_futures_symbol_limits
+        return get_futures_symbol_limits(self.client, symbol)
 
     def get_futures_position(self, symbol="BTCUSDT"):
-        """
-        Get current Futures position information for a symbol.
-        """
         try:
             return self.client.futures_position_information(symbol=symbol)
-
-        except Exception as e:
-            logger.error(e)
+        except Exception as error:
+            logger.error("Could not get futures position: %s", error)
             return None

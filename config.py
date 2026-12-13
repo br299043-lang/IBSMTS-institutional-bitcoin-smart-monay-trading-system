@@ -33,6 +33,10 @@ load_dotenv()
 
 BINANCE_API_KEY = os.getenv("BINANCE_API_KEY", "")
 BINANCE_API_SECRET = os.getenv("BINANCE_API_SECRET", "")
+USE_TESTNET = os.getenv("BINANCE_USE_TESTNET", "true").strip().lower() in {"1", "true", "yes", "on"}
+DEMO_TRADING_ENABLED = os.getenv("BINANCE_DEMO_TRADING_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+DEMO_TEST_VERIFIED = os.getenv("BINANCE_DEMO_VERIFIED", "false").strip().lower() in {"1", "true", "yes", "on"}
+LIVE_TRADING_ENABLED = os.getenv("BINANCE_LIVE_TRADING_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
 
 # =========================================================
 # TRADING SETTINGS
@@ -42,7 +46,6 @@ SYMBOL = "BTCUSDT"
 TIMEFRAME = "15m"
 LEVERAGE = 10
 ACCOUNT_RISK_PERCENT = 1.0
-USE_TESTNET = True
 
 # =========================================================
 # LOGGING

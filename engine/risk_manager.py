@@ -7,6 +7,7 @@ Version: 4.0
 
 from __future__ import annotations
 
+from decimal import Decimal, ROUND_DOWN, ROUND_FLOOR, ROUND_CEILING
 from typing import Dict
 
 import pandas as pd
@@ -61,8 +62,10 @@ class RiskManager:
             entry = float(df.loc[row_index, "close"])
             stop = self.calculate_stop_loss(signal, entry)
             target = self.calculate_take_profit(signal, entry, stop)
+            stop, target = self._align_protective_prices(signal, stop, target)
             risk = self.calculate_risk_amount()
             position = self.calculate_position_size(entry, stop, risk)
+            position = self._align_quantity(position)
             confirmation_value = df.loc[row_index, "confirmed"] if "confirmed" in df.columns else False
             confirmed = bool(confirmation_value) if pd.notna(confirmation_value) else False
             allowed = confirmed and self.validate_trade(position, entry)
@@ -104,6 +107,31 @@ class RiskManager:
         if signal == "SELL":
             return round(entry - reward, 2)
         return entry
+
+    def _align_quantity(self, quantity: float) -> float:
+        """Round size down to exchange step so the order cannot exceed risk sizing."""
+        if not self.exchange_limits:
+            return quantity
+        step = float(self.exchange_limits.get("step_size", 0) or 0)
+        if step <= 0:
+            return quantity
+        step_decimal = Decimal(str(step))
+        units = (Decimal(str(quantity)) / step_decimal).to_integral_value(rounding=ROUND_DOWN)
+        return float(units * step_decimal)
+
+    def _align_protective_prices(self, signal: str, stop: float, target: float) -> tuple[float, float]:
+        """Align stop/target prices to tick size without moving risk farther away."""
+        if not self.exchange_limits:
+            return stop, target
+        tick = float(self.exchange_limits.get("tick_size", 0) or 0)
+        if tick <= 0:
+            return stop, target
+        tick_decimal = Decimal(str(tick))
+        stop_round = ROUND_FLOOR if signal == "BUY" else ROUND_CEILING
+        target_round = ROUND_CEILING if signal == "BUY" else ROUND_FLOOR
+        aligned_stop = (Decimal(str(stop)) / tick_decimal).to_integral_value(rounding=stop_round) * tick_decimal
+        aligned_target = (Decimal(str(target)) / tick_decimal).to_integral_value(rounding=target_round) * tick_decimal
+        return float(aligned_stop), float(aligned_target)
 
     def validate_trade(
         self,
